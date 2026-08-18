@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import {
   UserSession,
   Reel,
@@ -10,6 +10,9 @@ import {
 } from '../types';
 import { apiService } from '../services/api';
 import { INITIAL_REELS, DEFAULT_SCORING_WEIGHTS } from '../services/mockData';
+import { DynamicRecommendationEngine } from '../services/recommendationEngine';
+
+export type FeedSortMode = 'ai_adaptive' | 'highest_edu' | 'catalog';
 
 interface AppContextType {
   session: UserSession | null;
@@ -21,7 +24,10 @@ interface AppContextType {
   scoringWeights: ScoringWeights;
   isLoadingRecs: boolean;
   selectedRecommendation: RecommendationItem | null;
+  feedSortMode: FeedSortMode;
+  recentAlgorithmDelta: { domain: string; delta: string } | null;
   setSelectedRecommendation: (rec: RecommendationItem | null) => void;
+  setFeedSortMode: (mode: FeedSortMode) => void;
   login: (email: string, displayName?: string) => Promise<void>;
   logout: () => void;
   recordInteraction: (
@@ -36,6 +42,8 @@ interface AppContextType {
   unsaveReel: (reelId: string) => Promise<void>;
   submitFeedback: (recId: string, feedbackType: string) => Promise<void>;
   updateWeights: (weights: ScoringWeights) => Promise<void>;
+  boostDomain: (domain: string, amount?: number) => void;
+  suppressDomain: (domain: string, amount?: number) => void;
   refreshProfile: () => Promise<void>;
   clearHistory: () => Promise<void>;
 }
@@ -52,6 +60,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [scoringWeights, setScoringWeights] = useState<ScoringWeights>(DEFAULT_SCORING_WEIGHTS);
   const [isLoadingRecs, setIsLoadingRecs] = useState<boolean>(false);
   const [selectedRecommendation, setSelectedRecommendation] = useState<RecommendationItem | null>(null);
+  const [feedSortMode, setFeedSortMode] = useState<FeedSortMode>('ai_adaptive');
+  const [feedbackMap, setFeedbackMap] = useState<Record<string, string>>({});
+  const [manualBoosts, setManualBoosts] = useState<Record<string, number>>({});
+  const [recentAlgorithmDelta, setRecentAlgorithmDelta] = useState<{ domain: string; delta: string } | null>(null);
+
+  // Core Dynamic Recalculation Engine
+  const recalculateAlgorithmicState = useCallback((
+    history: UserInteraction[],
+    catalog: Reel[],
+    weights: ScoringWeights,
+    feedbacks: Record<string, string>,
+    boosts: Record<string, number>
+  ) => {
+    // 1. Inferred Profile
+    const profile = DynamicRecommendationEngine.inferInterestProfile(history, catalog, boosts);
+    setInterestProfile(profile);
+
+    // 2. Recommendations
+    const recs = DynamicRecommendationEngine.generateDynamicRecommendations(history, catalog, weights, feedbacks);
+    setRecommendations(recs);
+    if (recs.best_next_reel) {
+      setSelectedRecommendation(recs.best_next_reel);
+    }
+  }, []);
 
   // Initial boot
   useEffect(() => {
@@ -64,24 +96,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const loadedReels = await apiService.getReels();
       setReels(loadedReels);
       
-      const profile = await apiService.getInterestProfile();
-      setInterestProfile(profile);
-
       const saved = await apiService.getSavedReels();
       setSavedReels(saved);
 
       const weights = await apiService.getScoringWeights();
       setScoringWeights(weights);
 
-      // Preload initial recommendation
-      const recs = await apiService.generateRecommendations();
-      setRecommendations(recs);
-      if (recs.best_next_reel) {
-        setSelectedRecommendation(recs.best_next_reel);
-      }
+      // Run dynamic algorithm on initial load
+      recalculateAlgorithmicState([], loadedReels, weights, {}, {});
     };
     initApp();
-  }, []);
+  }, [recalculateAlgorithmicState]);
 
   const login = async (email: string, displayName?: string) => {
     const user = await apiService.login(email, displayName);
@@ -110,26 +135,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       is_replay: isReplay,
       timestamp: new Date().toISOString(),
     };
-    setInteractionHistory(prev => [newInt, ...prev]);
-
-    await apiService.recordInteraction(reelId, type, watchDuration, completionRate, isReplay);
     
+    const updatedHistory = [newInt, ...interactionHistory];
+    setInteractionHistory(updatedHistory);
+
+    // Determine algorithmic delta notification
+    const targetReel = reels.find(r => r.id === reelId || r.reel_id === reelId);
+    if (targetReel) {
+      let deltaSign = '+';
+      let deltaVal = '0.25';
+      if (type === 'save') deltaVal = '0.35';
+      if (type === 'skip') { deltaSign = '-'; deltaVal = '0.30'; }
+      if (type === 'dislike') { deltaSign = '-'; deltaVal = '0.40'; }
+      if (type === 'not_interested') { deltaSign = '-'; deltaVal = '0.50'; }
+      
+      setRecentAlgorithmDelta({
+        domain: targetReel.category,
+        delta: `${deltaSign}${deltaVal}`
+      });
+      setTimeout(() => setRecentAlgorithmDelta(null), 3500);
+    }
+
+    // Trigger API async if available
+    apiService.recordInteraction(reelId, type, watchDuration, completionRate, isReplay).catch(() => {});
+
     if (type === 'save') {
       await saveReel(reelId);
     }
 
-    // Refresh profile and trigger dynamic re-ranking
-    await refreshProfile();
+    // Dynamically recalculate interest profile, ranking, and next recommendation instantly
+    recalculateAlgorithmicState(updatedHistory, reels, scoringWeights, feedbackMap, manualBoosts);
   };
 
   const generateRecommendations = async () => {
     setIsLoadingRecs(true);
     try {
-      const recs = await apiService.generateRecommendations();
-      setRecommendations(recs);
-      if (recs.best_next_reel) {
-        setSelectedRecommendation(recs.best_next_reel);
-      }
+      recalculateAlgorithmicState(interactionHistory, reels, scoringWeights, feedbackMap, manualBoosts);
     } finally {
       setIsLoadingRecs(false);
     }
@@ -149,30 +190,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const submitFeedback = async (recId: string, feedbackType: string) => {
-    await apiService.submitFeedback(recId, feedbackType);
-    await refreshProfile();
-    await generateRecommendations();
+    const updatedFeedback = { ...feedbackMap, [recId]: feedbackType };
+    setFeedbackMap(updatedFeedback);
+    apiService.submitFeedback(recId, feedbackType).catch(() => {});
+    
+    // Dynamically re-score and re-rank with feedback applied
+    recalculateAlgorithmicState(interactionHistory, reels, scoringWeights, updatedFeedback, manualBoosts);
   };
 
   const updateWeights = async (weights: ScoringWeights) => {
-    const updated = await apiService.updateScoringWeights(weights);
-    setScoringWeights(updated);
-    await generateRecommendations();
+    setScoringWeights(weights);
+    apiService.updateScoringWeights(weights).catch(() => {});
+    recalculateAlgorithmicState(interactionHistory, reels, weights, feedbackMap, manualBoosts);
+  };
+
+  const boostDomain = (domain: string, amount: number = 0.20) => {
+    const updated = { ...manualBoosts, [domain]: (manualBoosts[domain] || 0) + amount };
+    setManualBoosts(updated);
+    recalculateAlgorithmicState(interactionHistory, reels, scoringWeights, feedbackMap, updated);
+  };
+
+  const suppressDomain = (domain: string, amount: number = 0.25) => {
+    const updated = { ...manualBoosts, [domain]: (manualBoosts[domain] || 0) - amount };
+    setManualBoosts(updated);
+    recalculateAlgorithmicState(interactionHistory, reels, scoringWeights, feedbackMap, updated);
   };
 
   const refreshProfile = async () => {
-    const profile = await apiService.getInterestProfile();
-    setInterestProfile(profile);
+    recalculateAlgorithmicState(interactionHistory, reels, scoringWeights, feedbackMap, manualBoosts);
   };
 
   const clearHistory = async () => {
     setInteractionHistory([]);
-    try {
-      await fetch('/api/v1/interactions/history', { method: 'DELETE' });
-    } catch (e) {
-      console.warn('Cleared history', e);
-    }
-    await refreshProfile();
+    setFeedbackMap({});
+    setManualBoosts({});
+    recalculateAlgorithmicState([], reels, scoringWeights, {}, {});
   };
 
   return (
@@ -187,7 +239,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         scoringWeights,
         isLoadingRecs,
         selectedRecommendation,
+        feedSortMode,
+        recentAlgorithmDelta,
         setSelectedRecommendation,
+        setFeedSortMode,
         login,
         logout,
         recordInteraction,
@@ -196,6 +251,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         unsaveReel,
         submitFeedback,
         updateWeights,
+        boostDomain,
+        suppressDomain,
         refreshProfile,
         clearHistory,
       }}

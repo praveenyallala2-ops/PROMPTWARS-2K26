@@ -1,12 +1,15 @@
 import React from 'react';
-import { BrainCircuit, TrendingUp, Sparkles, AlertCircle, ArrowRight } from 'lucide-react';
+import { BrainCircuit, Sparkles, ArrowRight, Plus, Minus, Sliders } from 'lucide-react';
 import { UserInterestProfile } from '../types';
+import { useApp } from '../context/AppContext';
 
 interface InterestRadarChartProps {
   profile: UserInterestProfile | null;
 }
 
 export const InterestRadarChart: React.FC<InterestRadarChartProps> = ({ profile }) => {
+  const { boostDomain, suppressDomain } = useApp();
+
   if (!profile || !profile.interest_vector || Object.keys(profile.interest_vector).length === 0) {
     return (
       <div className="glass-panel p-8 rounded-2xl text-center border border-slate-800">
@@ -33,7 +36,7 @@ export const InterestRadarChart: React.FC<InterestRadarChartProps> = ({ profile 
               <h2 className="text-lg font-bold text-white tracking-tight">Dynamic Inferred Interest Profile</h2>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Abstracted conceptual strength vector calculated from multi-signal interactions.
+              Abstracted conceptual strength vector calculated from multi-signal interactions. You can fine-tune or steer the algorithm below.
             </p>
           </div>
 
@@ -49,7 +52,7 @@ export const InterestRadarChart: React.FC<InterestRadarChartProps> = ({ profile 
           </div>
         </div>
 
-        {/* Vector Bar Visualizer */}
+        {/* Vector Bar Visualizer with Real-time Tuning Buttons */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-5">
           {sortedVector.map(([domain, score], index) => {
             const percentage = Math.round(score * 100);
@@ -62,11 +65,30 @@ export const InterestRadarChart: React.FC<InterestRadarChartProps> = ({ profile 
                     </span>
                     <span>{domain}</span>
                   </span>
-                  <span className="font-mono text-cyan-400 font-bold">{percentage}%</span>
+                  
+                  <div className="flex items-center space-x-2">
+                    <span className="font-mono text-cyan-400 font-bold">{percentage}%</span>
+                    {/* Interactive Boost / Suppress Steerers */}
+                    <button
+                      onClick={() => boostDomain(domain, 0.15)}
+                      title={`Boost ${domain} (+15%)`}
+                      className="p-1 rounded bg-slate-800 hover:bg-emerald-900/60 text-slate-400 hover:text-emerald-300 border border-slate-700/50 transition-colors"
+                    >
+                      <Plus className="w-3 h-3" />
+                    </button>
+                    <button
+                      onClick={() => suppressDomain(domain, 0.20)}
+                      title={`Suppress ${domain} (-20%)`}
+                      className="p-1 rounded bg-slate-800 hover:bg-rose-900/60 text-slate-400 hover:text-rose-300 border border-slate-700/50 transition-colors"
+                    >
+                      <Minus className="w-3 h-3" />
+                    </button>
+                  </div>
                 </div>
+
                 <div className="w-full bg-slate-800/90 h-2.5 rounded-full overflow-hidden p-0.5 border border-slate-700/40">
                   <div
-                    className={`h-full rounded-full transition-all duration-700 ${
+                    className={`h-full rounded-full transition-all duration-500 ${
                       index === 0 ? 'bg-gradient-to-r from-cyan-500 to-indigo-500 shadow-sm shadow-cyan-500/50' :
                       index === 1 ? 'bg-gradient-to-r from-indigo-500 to-purple-500' :
                       index === 2 ? 'bg-gradient-to-r from-purple-500 to-pink-500' :
@@ -101,7 +123,7 @@ export const InterestRadarChart: React.FC<InterestRadarChartProps> = ({ profile 
                 <span className="text-[10px] font-mono text-slate-400 uppercase block">Surface Interaction:</span>
                 <span className="font-semibold text-slate-100">{item.surface_reel}</span>
                 <div className="flex flex-wrap gap-1 mt-1">
-                  {item.surface_topics?.map((t, i) => (
+                  {item.surface_topics?.map((t: string, i: number) => (
                     <span key={i} className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
                       {t}
                     </span>
@@ -116,7 +138,7 @@ export const InterestRadarChart: React.FC<InterestRadarChartProps> = ({ profile 
               <div className="flex-1 md:text-right">
                 <span className="text-[10px] font-mono text-cyan-400 uppercase block">Inferred Domain Concept:</span>
                 <div className="flex md:justify-end flex-wrap gap-1 mt-1">
-                  {item.inferred_domains?.map((d, i) => (
+                  {item.inferred_domains?.map((d: string, i: number) => (
                     <span key={i} className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-800/60">
                       {d}
                     </span>
